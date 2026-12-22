@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EYE.exe</title>
+
+<style>
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #050505;
+  color: white;
+  font-family: monospace;
+  cursor: crosshair;
+}
+
+#app {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #050505;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: none;
+  overflow: hidden;
+  background: #050505;
+}
+
+.screen.active {
+  display: block;
+}
+
+#eyeCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#message {
+  position: absolute;
+  top: 76%;
+  width: 100%;
+  text-align: center;
+  font-size: clamp(18px, 4vw, 30px);
+  letter-spacing: 7px;
+  color: #ddd;
+  text-shadow: 0 0 8px white;
+  min-height: 40px;
+}
+
+#message.danger {
+  color: #ff1a1a;
+  text-shadow: 0 0 12px red, 0 0 25px red;
+  animation: shake .09s infinite;
+}
+
+@keyframes shake {
+  0% { transform: translateX(-1px); }
+  50% { transform: translateX(2px); }
+  100% { transform: translateX(-2px); }
+}
+
+/* TERMINAL */
+
+.terminal {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  font-family: "Courier New", monospace;
+  overflow-wrap: anywhere;
+}
+
+.green {
+  color: #00ff41;
+  text-shadow: 0 0 5px #00ff41;
+}
+
+.red {
+  color: #ff1e1e;
+  text-shadow: 0 0 5px #ff1e1e;
+}
+
+#greenLines, #redLines {
+  height: 100%;
+  overflow: hidden;
+}
+
+.prompt {
+  position: absolute;
+  bottom: 35px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(260px, 75vw);
+  border: 1px solid #00ff41;
+  background: #080d08;
+  padding: 12px;
+  box-shadow: 0 0 15px #00ff4133;
+  display: flex;
+  align-items: center;
+}
+
+.prompt span {
+  color: #00ff41;
+  margin-right: 8px;
+}
+
+.prompt input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #00ff41;
+  font: inherit;
+  font-size: 18px;
+  caret-color: #00ff41;
+}
+
+.prompt.error {
+  border-color: red;
+  box-shadow: 0 0 15px red;
+}
+
+#redScreen {
+  background: #050000;
+}
+
+#redLines {
+  color: #ff1e1e;
+}
+
+.flash {
+  animation: flash .18s steps(2);
+}
+
+@keyframes flash {
+  0% { filter: brightness(1); transform: translateX(0); }
+  30% { filter: brightness(5); transform: translateX(5px); }
+  60% { filter: brightness(.2); transform: translateX(-5px); }
+  100% { filter: brightness(1); transform: translateX(0); }
+}
+
+/* GRAIN */
+
+#noise {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  opacity: .09;
+  background: repeating-linear-gradient(
+    transparent 0px,
+    transparent 2px,
+    #ffffff 3px,
+    transparent 4px
+  );
+}
+</style>
+</head>
+
+<body>
+<div id="app">
+
+  <!-- SCREEN 1 -->
+  <section id="eyeScreen" class="screen active">
+    <canvas id="eyeCanvas"></canvas>
+    <div id="message"></div>
+  </section>
+
+  <!-- SCREEN 2 -->
+  <section id="greenScreen" class="screen">
+    <div class="terminal green">
+      <div id="greenLines"></div>
+    </div>
+
+    <div class="prompt" id="prompt">
+      <span>&gt;</span>
+      <input id="password" maxlength="3" autocomplete="off">
+    </div>
+  </section>
+
+  <!-- SCREEN 3 -->
+  <section id="redScreen" class="screen">
+    <div class="terminal red">
+      <div id="redLines"></div>
+    </div>
+  </section>
+
+  <!-- SCREEN 4 -->
+  <section id="finalScreen" class="screen">
+    <canvas id="finalCanvas"></canvas>
+  </section>
+
+  <div id="noise"></div>
+</div>
+
+<script>
+
+/* ==========================
+   SETTINGS
+========================== */
+
+const RED_CODE_DURATION_MS = 120000;
+
+const $ = id => document.getElementById(id);
+
+let currentScreen = 1;
+let eyeReady = false;
+let redTimer = null;
+
+/* ==========================
+   SCREEN MANAGEMENT
+========================== */
+
+function showScreen(number) {
+  currentScreen = number;
+
+  document.querySelectorAll(".screen").forEach(s => {
+    s.classList.remove("active");
+  });
+
+  const screens = {
+    1: "eyeScreen",
+    2: "greenScreen",
+    3: "redScreen",
+    4: "finalScreen"
+  };
+
+  $(screens[number]).classList.add("active");
+
+  $("app").classList.remove("flash");
+  void $("app").offsetWidth;
+  $("app").classList.add("flash");
+}
+
+/* ==========================
+   EYE DRAWING
+========================== */
+
+function createEye(canvas, isRed) {
+
+  const ctx = canvas.getContext("2d");
+
+  let width, height;
+  let mouseX = 0;
+  let mouseY = 0;
+  let blink = 0;
+  let blinkTarget = 0;
+  let pupilNarrow = 0;
+
+  const colors = isRed ? {
+    sclera: "#260909",
+    iris: "#a50012",
+    darkIris: "#3d0008",
+    pupil: "#000000",
+    ray: "#ff2538",
+    vein: "#8d1420",
+    shine: "#ff5b5b"
+  } : {
+    sclera: "#eeeeee",
+    iris: "#777777",
+    darkIris: "#222222",
+    pupil: "#000000",
+    ray: "#ffffff",
+    vein: "#999999",
+    shine: "#ffffff"
+  };
+
+  function resize() {
+    width = canvas.width = window.innerWidth * devicePixelRatio;
+    height = canvas.height = window.innerHeight * devicePixelRatio;
+  }
+
+  resize();
+  window.addEventListener("resize", resize);
+
+  function updatePointer(x, y) {
+    mouseX = (x - window.innerWidth / 2) / window.innerWidth;
+    mouseY = (y - window.innerHeight / 2) / window.innerHeight;
+  }
+
+  window.addEventListener("mousemove", e => {
+    updatePointer(e.clientX, e.clientY);
+  });
+
+  window.addEventListener("touchmove", e => {
+    if (e.touches.length) {
+      updatePointer(e.touches[0].clientX, e.touches[0].clientY);
+    }
+  }, {passive: true});
+
+  function draw(time) {
+
+    requestAnimationFrame(draw);
+
+    if (canvas.offsetWidth === 0) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const scale = Math.min(w, h) / 650;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+
+    const eyeWidth = 250;
+    const eyeHeight = 125;
+
+    // Natural blinking
+    if (Math.random() < 0.0008) blinkTarget = 1;
+    if (blinkTarget === 1 && blink > .95) blinkTarget = 0;
+
+    blink += (blinkTarget - blink) * .38;
+
+    const eyeOpen = Math.max(.035, 1 - blink);
+
+    ctx.scale(1, eyeOpen);
+
+    // Eye shadow
+    ctx.shadowBlur = isRed ? 35 : 25;
+    ctx.shadowColor = isRed ? "#a00010" : "#aaaaaa";
+
+    // Eyeball shape
+    ctx.beginPath();
+    ctx.moveTo(-eyeWidth, 0);
+    ctx.quadraticCurveTo(0, -eyeHeight * 1.5, eyeWidth, 0);
+    ctx.quadraticCurveTo(0, eyeHeight * 1.5, -eyeWidth, 0);
+    ctx.closePath();
+
+    ctx.fillStyle = colors.sclera;
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    ctx.save();
+    ctx.clip();
+
+    // Capillaries
+    for (let i = 0; i < 38; i++) {
+      const side = i % 2 ? 1 : -1;
+      const x = side * (130 + Math.random() * 100);
+      const y = (Math.random() - .5) * 120;
+
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + side * 20, y - 10, x + side * 35, y + 5);
+      ctx.strokeStyle = colors.vein;
+      ctx.globalAlpha = .15;
+      ctx.lineWidth = .7;
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+
+    // Pupil movement
+    const maxMove = 45;
+    const px = mouseX * maxMove;
+    const py = mouseY * maxMove;
+
+    // Iris
+    const irisRadius = 78;
+
+    const gradient = ctx.createRadialGradient(
+      px, py, 5,
+      px, py, irisRadius
+    );
+
+    gradient.addColorStop(0, colors.pupil);
+    gradient.addColorStop(.28, colors.darkIris);
+    gradient.addColorStop(.65, colors.iris);
+    gradient.addColorStop(1, colors.darkIris);
+
+    ctx.beginPath();
+    ctx.arc(px, py, irisRadius, 0, Math.PI * 2);
+    ctx.fillStyle = gradient;
+    ctx.fill();
+
+    // Iris radial details
+    for (let i = 0; i < 180; i++) {
+      const angle = i * Math.PI * 2 / 180;
+      const inner = 37 + Math.random() * 10;
+      const outer = 65 + Math.random() * 12;
+
+      ctx.beginPath();
+      ctx.moveTo(
+        px + Math.cos(angle) * inner,
+        py + Math.sin(angle) * inner
+      );
+      ctx.lineTo(
+        px + Math.cos(angle) * outer,
+        py + Math.sin(angle) * outer
+      );
+
+      ctx.strokeStyle = colors.ray;
+      ctx.globalAlpha = .2 + Math.random() * .5;
+      ctx.lineWidth = .5 + Math.random();
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+
+    // Pupil
+    pupilNarrow += ((eyeReady && currentScreen === 1 ? .13 : 0) - pupilNarrow) * .08;
+
+    ctx.beginPath();
+    ctx.ellipse(
+      px, py,
+      32 - pupilNarrow * 12,
+      34,
+      0, 0, Math.PI * 2
+    );
+    ctx.fillStyle = "#000";
+    ctx.fill();
+
+    // Reflections
+    ctx.beginPath();
+    ctx.arc(px - 22, py - 27, 11, 0, Math.PI * 2);
+    ctx.fillStyle = colors.shine;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(px + 22, py + 18, 5, 0, Math.PI * 2);
+    ctx.fillStyle = colors.shine;
+    ctx.fill();
+
+    ctx.restore();
+
+    // Eyelid outlines
+    ctx.beginPath();
+    ctx.moveTo(-eyeWidth, 0);
+    ctx.quadraticCurveTo(0, -eyeHeight * 1.5, eyeWidth, 0);
+    ctx.strokeStyle = isRed ? "#7a101a" : "#888";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-eyeWidth, 0);
+    ctx.quadraticCurveTo(0, eyeHeight * 1.5, eyeWidth, 0);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  requestAnimationFrame(draw);
+}
+
+createEye($("eyeCanvas"), false);
+createEye($("finalCanvas"), true);
+
+/* ==========================
+   FIRST SCREEN TEXT
+========================== */
+
+const message = "ВАС ЗАМЕТИЛИ";
+let letter = 0;
+
+setTimeout(() => {
+  const typing = setInterval(() => {
+
+    $("message").textContent += message[letter];
+    letter++;
+
+    if (letter >= message.length) {
+      clearInterval(typing);
+
+      setTimeout(() => {
+        $("message").classList.add("danger");
+        eyeReady = true;
+      }, 100);
+
+    }
+  }, 35);
+}, 1300);
+
+/* ==========================
+   EYE CLICK
+========================== */
+
+$("eyeCanvas").addEventListener("click", e => {
+
+  if (!eyeReady || currentScreen !== 1) return;
+
+  const rect = $("eyeCanvas").getBoundingClientRect();
+
+  const x = e.clientX - rect.width / 2;
+  const y = e.clientY - rect.height / 2;
+
+  const scale = Math.min(rect.width, rect.height) / 650;
+
+  if (
+    Math.abs(x) < 250 * scale &&
+    Math.abs(y) < 125 * scale
+  ) {
+    showScreen(2);
+    startGreenCode();
+    $("password").focus();
+  }
+});
+
+/* ==========================
+   TERMINAL GENERATOR
+========================== */
+
+const greenMessages = [
+  "SCANNING NODE 0x7F3A... OK",
+  "inject_packet(socket_44, payload)",
+  "decrypting sector // BLOCK_918",
+  "OVERRIDE AUTH TOKEN -> GRANTED",
+  "ACCESSING REMOTE HOST...",
+  "kernel_process() INITIALIZED",
+  "0x" + "7F3A9B21",
+  "loading system modules...",
+  "TRACE ROUTE: UNKNOWN",
+  "AUTHENTICATION REQUIRED",
+  "memory_dump [0x" + "FF82A1]",
+  "connection established // OK",
+  "searching user signature...",
+  "SYSTEM STATUS: ACTIVE",
+  "encryption_protocol_v4()",
+];
+
+const redMessages = [
+  "!!! CRITICAL BREACH !!!",
+  "ROOT LOCK DISABLED",
+  "TRACEBACK COMPLETE",
+  "SECURITY PROTOCOL FAILED",
+  "ACCESS LEVEL: ROOT",
+  "MEMORY CORRUPTION DETECTED",
+  "OVERRIDE SYSTEM -> COMPLETE",
+  "0xFF" + "A91C77E2",
+  "WARNING: UNKNOWN PROCESS",
+  "INTRUSION DETECTED",
+  "SYSTEM INTEGRITY: 0%",
+  "decrypt_core() FAILED",
+  "REWRITING SYSTEM...",
+  "FATAL ERROR // 0x0000",
+  "TRACE: USER FOUND",
+];
+
+function randomHex() {
+  return Math.random().toString(16).slice(2, 10).toUpperCase();
+}
+
+function generateLine(messages) {
+  return messages[Math.floor(Math.random() * messages.length)]
+    + "  [" + randomHex() + "]";
+}
+
+function startTerminal(element, messages, color) {
+
+  let lines = [];
+
+  const timer = setInterval(() => {
+
+    for (let i = 0; i < 3; i++) {
+      lines.push(generateLine(messages));
+    }
+
+    if (lines.length > 65) {
+      lines = lines.slice(-65);
+    }
+
+    element.innerHTML = lines.map(line =>
+      `<div>${line.replace(/</g, "&lt;")}</div>`
+    ).join("");
+
+    element.scrollTop = element.scrollHeight;
+
+  }, 35);
+
+  return timer;
+}
+
+/* ==========================
+   SCREEN 2
+========================== */
+
+let greenTimer;
+
+function startGreenCode() {
+  greenTimer = startTerminal(
+    $("greenLines"),
+    greenMessages,
+    "green"
+  );
+}
+
+function openRedScreen() {
+  clearInterval(greenTimer);
+
+  showScreen(3);
+
+  startRedCode();
+}
+
+$("password").addEventListener("input", () => {
+
+  const input = $("password");
+
+  if (input.value === "666") {
+    openRedScreen();
+  }
+
+  if (input.value.length >= 3 && input.value !== "666") {
+    $("prompt").classList.add("error");
+
+    setTimeout(() => {
+      $("prompt").classList.remove("error");
+      input.value = "";
+    }, 250);
+  }
+});
+
+$("password").addEventListener("keydown", e => {
+
+  if (e.key === "Enter") {
+    if ($("password").value === "666") {
+      openRedScreen();
+    } else {
+      $("password").value = "";
+      $("prompt").classList.add("error");
+
+      setTimeout(() => {
+        $("prompt").classList.remove("error");
+      }, 200);
+    }
+  }
+});
+
+/* ==========================
+   SCREEN 3
+========================== */
+
+function startRedCode() {
+
+  const timer = startTerminal(
+    $("redLines"),
+    redMessages,
+    "red"
+  );
+
+  redTimer = setTimeout(() => {
+
+    clearInterval(timer);
+
+    $("redScreen").style.display = "none";
+
+    setTimeout(() => {
+      showScreen(4);
+    }, 250);
+
+  }, RED_CODE_DURATION_MS);
+}
+
+</script>
+</body>
+</html>
